@@ -9,6 +9,7 @@ This is an independent project based on [FFmpeg](https://ffmpeg.org) ([source](h
 |---|---|
 | [`macos/build.sh`](macos/build.sh) | One-command native **arm64** build that uses Apple frameworks: VideoToolbox (hardware H.264 / HEVC / ProRes encode and decode), AudioToolbox, AVFoundation capture, CoreImage, SecureTransport (https) |
 | [`mcp/`](mcp) | **`ffmpeg-mcp`**: a small native Swift MCP server. It speaks JSON-RPC 2.0 over **stdin/stdout** (the MCP *stdio* transport), so there is **no network port** |
+| [`.github/workflows/release.yml`](.github/workflows/release.yml) | GitHub Actions on an Apple Silicon runner. Pushing a `v*` tag builds the binaries and publishes a Release |
 
 ---
 
@@ -32,6 +33,16 @@ macos/build.sh            # 可选：--prefix 安装目录  --jobs N  --clean  -
 - `ffmpeg-mcp`：MCP 服务程序。
 
 想放进 PATH 的话：`sudo cp macos/prefix/bin/* /usr/local/bin/`，也可以直接用绝对路径。
+
+也可以从 [Releases](https://github.com/zhangjiongai-debug/FFmpegMCP/releases) 下载已经编译好的包 `FFmpegMCP-v*-macos-arm64.tar.gz`，不必自己编译。因为应用没有经过苹果公证，用浏览器下载后，第一次运行前要去掉隔离属性：
+
+```bash
+tar -xzf FFmpegMCP-v1.0.0-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine FFmpegMCP-v1.0.0-macos-arm64
+./FFmpegMCP-v1.0.0-macos-arm64/bin/ffmpeg -version
+```
+
+可以把里面的 `bin` 目录加到 PATH，或在 MCP 配置里写 `bin/ffmpeg-mcp` 的绝对路径。
 
 ### 2. 在 MCP 客户端里配置
 
@@ -93,6 +104,14 @@ macos/build.sh      # options: --prefix DIR --jobs N --clean --no-mcp
 ```
 
 The output goes to `macos/prefix/bin/`: `ffmpeg`, `ffprobe` (native arm64, FFmpeg libs linked statically, only system frameworks) and `ffmpeg-mcp`.
+
+You can also download a pre-built archive `FFmpegMCP-v*-macos-arm64.tar.gz` from [Releases](https://github.com/zhangjiongai-debug/FFmpegMCP/releases). The binaries are not notarized, so after a browser download clear the quarantine flag before the first run:
+
+```bash
+tar -xzf FFmpegMCP-v1.0.0-macos-arm64.tar.gz
+xattr -dr com.apple.quarantine FFmpegMCP-v1.0.0-macos-arm64
+./FFmpegMCP-v1.0.0-macos-arm64/bin/ffmpeg -version
+```
 
 ### MCP client configuration
 

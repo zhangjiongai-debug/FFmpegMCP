@@ -1,0 +1,180 @@
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    name: macOS arm64
+    # Standard free GitHub-hosted Apple Silicon runner (public repos).
+    # macos-15 is arm64; do not use macos-*-xlarge (larger runners are paid).
+    runs-on: macos-15
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build FFmpeg + ffmpeg-mcp
+        run: macos/build.sh
+
+      - name: Ad-hoc codesign
+        run: |
+          set -euo pipefail
+          for b in macos/prefix/bin/ffmpeg macos/prefix/bin/ffprobe macos/prefix/bin/ffmpeg-mcp; do
+            codesign -s - --force --timestamp=none "$b"
+            codesign -dv "$b"
+            file "$b"
+          done
+
+      - name: MCP smoke test
+        run: |
+          set -euo pipefail
+          mcp/tests/smoke_test.sh > smoke.jsonl
+          python3 - <<'PY'
+          import json, sys
+          bad = []
+          seen = []
+          for line in open("smoke.jsonl"):
+              m = json.loads(line)
+              seen.append(m["id"])
+              if m["id"] in (12, 14):
+                  continue
+              if "error" in m or (m.get("result") or {}).get("isError"):
+                  bad.append(m["id"])
+          print("ids:", seen, "failed:", bad)
+          sys.exit(1 if bad or 1 not in seen else 0)
+          PY
+
+      - name: Package
+        run: |
+          set -euo pipefail
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          else
+            TAG="dev-${GITHUB_SHA:0:7}"
+          fi
+          NAME="FFmpegMCP-${TAG}-macos-arm64"
+          echo "ASSET_NAME=${NAME}" >> "$GITHUB_ENV"
+          echo "RELEASE_TAG=${TAG}" >> "$GITHUB_ENV"
+          export ASSET_NAME="${NAME}"
+          DEST="pkg/${NAME}"
+          mkdir -p "${DEST}/bin"
+          cp macos/prefix/bin/ffmpeg macos/prefix/bin/ffprobe macos/prefix/bin/ffmpeg-mcp "${DEST}/bin/"
+          cp LICENSE.md COPYING.LGPLv2.1 "${DEST}/"
+          cat > "${DEST}/README.md" <<MD
+          # ${NAME}
+
+          Native Apple Silicon (arm64) build of FFmpeg plus the \`ffmpeg-mcp\` MCP server (stdio, no network port).
+          原生 Apple 芯片版 FFmpeg，以及用标准输入输出通信的 MCP 服务 \`ffmpeg-mcp\`（不监听端口）。
+
+          License / 许可证: LGPL v2.1 or later. See \`LICENSE.md\` and \`COPYING.LGPLv2.1\`.
+          This build does not enable GPL or nonfree components (no libx264, no MP3 encoding). Hardware H.264/HEVC/ProRes uses Apple VideoToolbox.
+          默认编译未启用 GPL / nonfree（没有 libx264，也不能编 MP3）。H.264 / HEVC / ProRes 编码走苹果的 VideoToolbox 硬件编码器。
+
+          ## Install / 安装
+
+          The binaries are **not notarized**. After a browser download, clear the macOS quarantine flag before the first run:
+          应用没有经过苹果公证。用浏览器下载后，第一次运行前要去掉隔离属性：
+
+          \`\`\`bash
+          tar -xzf ${NAME}.tar.gz
+          xattr -dr com.apple.quarantine ${NAME}
+          ${NAME}/bin/ffmpeg -version
+          \`\`\`
+
+          ## MCP client configuration / MCP 客户端配置
+
+          \`\`\`json
+          {
+            "mcpServers": {
+              "ffmpeg": {
+                "command": "/path/to/${NAME}/bin/ffmpeg-mcp",
+                "args": ["--workdir", "/path/to/media"]
+              }
+            }
+          }
+          \`\`\`
+
+          \`ffmpeg-mcp\` looks for \`ffmpeg\` / \`ffprobe\` in the same \`bin\` directory. Source and docs: https://github.com/zhangjiongai-debug/FFmpegMCP
+          MD
+          # The heredoc above is indented with the script; strip a leading 10-space indent if present
+          python3 - <<'PY'
+          from pathlib import Path
+          import os
+          p = Path("pkg") / os.environ["ASSET_NAME"] / "README.md"
+          text = p.read_text()
+          lines = text.splitlines(True)
+          # unindent common leading spaces from github script
+          stripped = []
+          for line in lines:
+              if line.startswith("          "):
+                  stripped.append(line[10:])
+              else:
+                  stripped.append(line.lstrip() if line.strip()=="" else line)
+          p.write_text("".join(stripped).lstrip())
+          PY
+          (cd pkg && tar -czf "${NAME}.tar.gz" "${NAME}")
+          (cd pkg && shasum -a 256 "${NAME}.tar.gz" | tee "${NAME}.tar.gz.sha256")
+          tar -tzf "pkg/${NAME}.tar.gz"
+          file "${DEST}/bin/"*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: FFmpegMCP-macos-arm64
+          path: pkg/*.tar.gz*
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME}"
+          NAME="${ASSET_NAME}"
+          cat > /tmp/release-notes.md <<NOTES
+          Native Apple Silicon (arm64) build of FFmpeg, plus \`ffmpeg-mcp\`, a Model Context Protocol server that speaks JSON-RPC 2.0 over stdin/stdout (no network port).
+
+          原生 Apple 芯片（arm64）版 FFmpeg，以及 MCP 服务 \`ffmpeg-mcp\`：用标准输入输出做 JSON-RPC 2.0 通信，不另开端口。
+
+          ## License / 许可证
+
+          LGPL v2.1 or later. This build does **not** enable GPL or nonfree libraries (no libx264, no MP3 encoding). H.264 / HEVC / ProRes encoding uses Apple VideoToolbox.
+          许可证为 LGPL v2.1 或更高版本。此编译未启用 GPL / nonfree 组件（没有 libx264，也不能编 MP3）。H.264 / HEVC / ProRes 编码走苹果 VideoToolbox 硬件编码器。
+
+          ## Install / 安装
+
+          Download \`${NAME}.tar.gz\` below. The binaries are **not notarized**, so after a browser download clear the quarantine flag before the first run:
+
+          下载下面的 \`${NAME}.tar.gz\`。应用没有经过苹果公证，用浏览器下载后，第一次运行前要去掉隔离属性：
+
+          \`\`\`bash
+          tar -xzf ${NAME}.tar.gz
+          xattr -dr com.apple.quarantine ${NAME}
+          ${NAME}/bin/ffmpeg -version
+          \`\`\`
+
+          Verify the checksum with \`${NAME}.tar.gz.sha256\`.
+
+          ## MCP client configuration / MCP 客户端配置
+
+          \`\`\`json
+          {
+            "mcpServers": {
+              "ffmpeg": {
+                "command": "/path/to/${NAME}/bin/ffmpeg-mcp",
+                "args": ["--workdir", "/path/to/media"]
+              }
+            }
+          }
+          \`\`\`
+
+          \`ffmpeg-mcp\` finds \`ffmpeg\` and \`ffprobe\` in the same \`bin\` directory. Tools: \`ffmpeg_info\`, \`probe_media\`, \`run_ffmpeg\`, \`run_ffprobe\`, \`convert_media\`, \`extract_audio\`, \`trim_media\`, \`extract_frames\`, \`concat_media\`, \`list_capabilities\`.
+          NOTES
+          gh release create "$TAG" \
+            "pkg/${NAME}.tar.gz" "pkg/${NAME}.tar.gz.sha256" \
+            --title "FFmpegMCP ${TAG} (macOS arm64)" \
+            --notes-file /tmp/release-notes.md
